@@ -19,8 +19,8 @@ from numpy.typing import ArrayLike
 from sklearn.calibration import calibration_curve
 from sklearn.metrics import accuracy_score, average_precision_score, brier_score_loss, f1_score, roc_auc_score
 
-from meds_evaluation.schema import PredictionSchema
-from meds_evaluation.utils import _resample
+from meds_eval.schema import PredictionSchema
+from meds_eval.utils import _resample
 
 # TODO: input processing for different types of tasks
 #   detect which set of metrics to obtain based on the task and the contents of the model prediction dataframe

@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: MEDS Evaluation
+title: MEDS Eval
 message: >-
   If you use this software, please cite it using the
   metadata from this file.
@@ -21,7 +21,7 @@ authors:
   - given-names: Matthew BA
     family-names: McDermott
     affiliation: Columbia University
-url: 'https://github.com/kamilest/meds-evaluation'
-repository-code: 'https://github.com/kamilest/meds-evaluation'
+url: 'https://github.com/florian6973/meds-eval'
+repository-code: 'https://github.com/florian6973/meds-eval'
 license: MIT
 version: 0.0.4

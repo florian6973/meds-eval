@@ -1,4 +1,4 @@
-"""Main entry point for the meds_evaluation package."""
+"""Main entry point for the meds_eval package."""
 import json
 import logging
 from datetime import datetime
@@ -9,9 +9,9 @@ import hydra
 import polars as pl
 from omegaconf import DictConfig, OmegaConf
 
-from meds_evaluation.evaluate import evaluate_binary_classification
+from meds_eval.evaluate import evaluate_binary_classification
 
-config_yaml = files("meds_evaluation").joinpath("configs/meds_evaluation.yaml")
+config_yaml = files("meds_eval").joinpath("configs/meds_eval.yaml")
 
 logger = logging.getLogger(__name__)
 

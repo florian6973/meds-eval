@@ -286,7 +286,7 @@ wheels = [
 ]
 
 [[package]]
-name = "meds-evaluation"
+name = "meds-eval"
 source = { editable = "." }
 dependencies = [
     { name = "flexible-schema" },
