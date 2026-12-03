@@ -55,7 +55,10 @@ def evaluate_binary_classification(
     Raises:
         ValueError: if the predictions dataframe does not contain the necessary columns.
     """
-    # Verify the dataframe schema to contain required fields for the binary classification metrics
+    # Verify the dataframe schema to contain required fields for the binary classification metrics. Columns
+    # the schema does not define (e.g. an `event_id` written by some models) are irrelevant to evaluation and
+    # are dropped rather than rejected; mistyped columns (e.g. float64 probabilities) are cast by `align`.
+    predictions = predictions.select([c for c in predictions.columns if c in PredictionSchema.columns()])
     predictions = pl.from_arrow(PredictionSchema.align(predictions.to_arrow()))
 
     true_values = predictions[PredictionSchema.boolean_value_name]

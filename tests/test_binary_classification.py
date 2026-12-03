@@ -173,3 +173,15 @@ def test_evaluate_binary_classification_small_null_probabilities():
 
 
 # TODO add tests for schema validation
+
+
+def test_evaluate_binary_classification_extra_columns_and_float64_probabilities():
+    """Model outputs (e.g. MEDS-TAB) may carry extra columns and float64 probabilities; both are accepted."""
+    input = BINARY_CLASSIFICATION_SMALL.with_columns(
+        pl.int_range(pl.len()).alias("event_id"),
+        pl.col(PredictionSchema.predicted_boolean_probability_name).cast(pl.Float64),
+    )
+
+    assert evaluate_binary_classification(input) == evaluate_binary_classification(
+        BINARY_CLASSIFICATION_SMALL
+    )
