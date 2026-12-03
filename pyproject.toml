@@ -3,13 +3,14 @@ requires = ["setuptools>=64", "setuptools-scm>=8.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "meds-evaluation"
+name = "meds-eval"
 dynamic = ["version"]
 authors = [
     { name = "Kamilė Stankevičiūtė", email = "kamile.stankeviciute@cst.cam.ac.uk" },
     { name = "Vincent Jeanselme", email = "vincent.jeanselme@mrc-bsu.cam.ac.uk" },
     { name = "Matthew McDermott", email = "mattmcdermott8@gmail.com" },
 ]
+maintainers = [{ name = "Florent Pollet" }]
 description = "A module for evaluating the predictions of the models trained on MEDS datasets."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -45,8 +46,8 @@ addopts = [
 doctest_optionflags = ["NORMALIZE_WHITESPACE", "ELLIPSIS"]
 
 [project.scripts]
-meds-evaluation-cli = "meds_evaluation.__main__:main"
+meds-eval-cli = "meds_eval.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/kamilest/meds-evaluation"
-Issues = "https://github.com/kamilest/meds-evaluation/issues"
+Homepage = "https://github.com/florian6973/meds-eval"
+Issues = "https://github.com/florian6973/meds-eval/issues"

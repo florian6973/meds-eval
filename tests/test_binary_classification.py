@@ -7,9 +7,9 @@ import polars as pl
 import pytest
 from omegaconf import DictConfig
 
-from meds_evaluation.__main__ import main as binary_classification_main
-from meds_evaluation.evaluate import evaluate_binary_classification
-from meds_evaluation.schema import PredictionSchema
+from meds_eval.__main__ import main as binary_classification_main
+from meds_eval.evaluate import evaluate_binary_classification
+from meds_eval.schema import PredictionSchema
 from tests import BINARY_CLASSIFICATION_SMALL_PATH, TEST_OUTPUT_FILE
 
 SAMPLE_CONFIG = DictConfig(

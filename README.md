@@ -1,14 +1,22 @@
-# MEDS Evaluation
+# MEDS Eval
 
-[![PyPI - Version](https://img.shields.io/pypi/v/meds-evaluation)](https://pypi.org/project/meds-evaluation/)
+[![PyPI - Version](https://img.shields.io/pypi/v/meds-eval)](https://pypi.org/project/meds-eval/)
 ![python](https://img.shields.io/badge/-Python_3.11-blue?logo=python&logoColor=white)
 [![MEDS v0.4](https://img.shields.io/badge/MEDS-0.4-blue)](https://medical-event-data-standard.github.io/)
-[![tests](https://github.com/kamilest/meds-evaluation/actions/workflows/tests.yaml/badge.svg)](https://github.com/kamilest/meds-evaluation/actions/workflows/tests.yml)
-[![code-quality](https://github.com/kamilest/meds-evaluation/actions/workflows/code-quality-main.yaml/badge.svg)](https://github.com/kamilest/meds-evaluation/actions/workflows/code-quality-main.yaml)
+[![tests](https://github.com/florian6973/meds-eval/actions/workflows/tests.yaml/badge.svg)](https://github.com/florian6973/meds-eval/actions/workflows/tests.yml)
+[![code-quality](https://github.com/florian6973/meds-eval/actions/workflows/code-quality-main.yaml/badge.svg)](https://github.com/florian6973/meds-eval/actions/workflows/code-quality-main.yaml)
 [![hydra](https://img.shields.io/badge/Config-Hydra_1.3-89b8cd)](https://hydra.cc/)
-[![license](https://img.shields.io/badge/License-MIT-green.svg?labelColor=gray)](https://github.com/kamilest/meds-evaluation#license)
-[![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/kamilest/meds-evaluation/pulls)
-[![contributors](https://img.shields.io/github/contributors/kamilest/meds-evaluation.svg)](https://github.com/kamilest/meds-evaluation/graphs/contributors)
+[![license](https://img.shields.io/badge/License-MIT-green.svg?labelColor=gray)](https://github.com/florian6973/meds-eval#license)
+[![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/florian6973/meds-eval/pulls)
+[![contributors](https://img.shields.io/github/contributors/florian6973/meds-eval.svg)](https://github.com/florian6973/meds-eval/graphs/contributors)
+
+
+> \[!NOTE\]
+> `meds-eval` is the maintained continuation of
+> [`meds-evaluation`](https://github.com/kamilest/meds-evaluation) (originally by Kamilė Stankevičiūtė,
+> Vincent Jeanselme, Matthew McDermott and contributors; MIT-licensed). It is a drop-in replacement:
+> the import name is `meds_eval` and the CLI is `meds-eval-cli`. To migrate, replace
+> `meds_evaluation` with `meds_eval` in imports and `meds-evaluation-cli` with `meds-eval-cli`.
 
 This package provides an evaluation API for models produced in the MEDS ecosystem. If predictions are produced
 in accordance with the provided `pyarrow` schema, this package can be used to evaluate a model's performance
@@ -16,9 +24,9 @@ in a consistent, Health-AI focused manner.
 
 To use, simply:
 
-1. Install: `pip install meds-evaluation`
-2. Produce predictions that satisfy the [included schema](https://github.com/kamilest/meds-evaluation/blob/main/src/meds_evaluation/schema.py).
-3. Run the `meds-evaluation-cli` tool: `meds-evaluation-cli predictions_path="$PREDICTIONS_FP_GLOB" output_dir="$OUTPUT_DIR"`
+1. Install: `pip install meds-eval`
+2. Produce predictions that satisfy the [included schema](https://github.com/florian6973/meds-eval/blob/main/src/meds_eval/schema.py).
+3. Run the `meds-eval-cli` tool: `meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_dir="$OUTPUT_DIR"`
 
 A JSON file with the output evaluations will be produced in the given dir!
 
