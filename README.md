@@ -10,7 +10,6 @@
 [![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/florian6973/meds-eval/pulls)
 [![contributors](https://img.shields.io/github/contributors/florian6973/meds-eval.svg)](https://github.com/florian6973/meds-eval/graphs/contributors)
 
-
 > \[!NOTE\]
 > `meds-eval` is the maintained continuation of
 > [`meds-evaluation`](https://github.com/kamilest/meds-evaluation) (originally by Kamilė Stankevičiūtė,
@@ -26,9 +25,9 @@ To use, simply:
 
 1. Install: `pip install meds-eval`
 2. Produce predictions that satisfy the [included schema](https://github.com/florian6973/meds-eval/blob/main/src/meds_eval/schema.py).
-3. Run the `meds-eval-cli` tool: `meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_dir="$OUTPUT_DIR"`
+3. Run the `meds-eval-cli` tool: `meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_file="$OUTPUT_DIR/results.json"`
 
-A JSON file with the output evaluations will be produced in the given dir!
+A JSON file with the output evaluations will be written to `output_file`!
 
 > \[!NOTE\]
 > This is a **work-in-progress** package and currently only supports evaluation of binary classification
