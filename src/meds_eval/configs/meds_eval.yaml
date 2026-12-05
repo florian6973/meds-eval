@@ -7,6 +7,10 @@ predictions_path: ???
 output_file: ???
 samples_per_subject: 4
 resampling_seed: 0
+# Subject-level bootstrap (0 = off). Use the same bootstrap_seed for every model on a task (e.g. "dataset|task")
+# to get paired resamples: see meds_eval.bootstrap.
+n_bootstrap: 0
+bootstrap_seed: 0
 
 hydra:
   output_subdir: null

@@ -33,6 +33,35 @@ A JSON file with the output evaluations will be written to `output_file`!
 > This is a **work-in-progress** package and currently only supports evaluation of binary classification
 > tasks.
 
+# Confidence intervals and paired comparisons
+
+`meds_eval.bootstrap` gives subject-level bootstrap intervals for AUROC, average precision and Brier score, and
+paired comparisons of two models on the same labels.
+
+- **Resampling unit = subject.** A test set often has several samples per subject (hourly or sliding-window
+  prediction times, repeated admissions), which are not independent. Each replicate draws as many subjects as the
+  test set holds, with replacement; every sample of a subject drawn `m` times gets weight `m`.
+- **Reproducible across models.** Subjects are taken in sorted id order and the draws come from PCG64's raw stream
+  (stable across NumPy versions), so with the same seed, replicate `j` uses the same subjects for every model.
+  Derive the seed from the dataset and task, never the model: a string seed is hashed.
+- **Paired comparison.** The per-replicate difference of two models gives an interval for the difference that is
+  much tighter than comparing two independent intervals. Results only pair when their `label_set_key` (a
+  fingerprint of the sorted subject ids, prediction times and labels), seed and replicate count match.
+
+```python
+from meds_eval.bootstrap import bootstrap_binary_classification, paired_bootstrap_difference
+
+seed = "MIMIC-IV|mortality/in_icu/first_24h"
+a = bootstrap_binary_classification(predictions_a, n_bootstrap=1000, seed=seed)
+b = bootstrap_binary_classification(predictions_b, n_bootstrap=1000, seed=seed)
+a["metrics"]["roc_auc_score"]   # {"point", "ci_lower", "ci_upper", "replicates"}
+paired_bootstrap_difference(a, b, "roc_auc_score")   # {"difference", "ci_lower", "ci_upper", "p_value", "n"}
+```
+
+The released replicates are enough to compare models later: predictions need not be kept. From the CLI, add
+`n_bootstrap=1000 bootstrap_seed="<dataset>|<task>"`; the output then has a `bootstrap` section (off by default, so
+the output is unchanged otherwise).
+
 # Prediction schema
 
 Inputs to MEDS Evaluation must follow the *prediction schema*, which by default has five fields:
