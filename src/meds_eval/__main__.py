@@ -9,6 +9,7 @@ import hydra
 import polars as pl
 from omegaconf import DictConfig, OmegaConf
 
+from meds_eval.bootstrap import bootstrap_binary_classification
 from meds_eval.evaluate import evaluate_binary_classification
 
 config_yaml = files("meds_eval").joinpath("configs/meds_eval.yaml")
@@ -34,6 +35,14 @@ def main(cfg: DictConfig) -> None:
     result = evaluate_binary_classification(
         predictions, samples_per_subject=cfg.samples_per_subject, resampling_seed=cfg.resampling_seed
     )
+
+    # Optional subject-level bootstrap (off by default: the output then stays exactly as before)
+    n_bootstrap = int(cfg.get("n_bootstrap", 0) or 0)
+    if n_bootstrap > 0:
+        logger.info(f"Bootstrapping {n_bootstrap} subject resamples...")
+        result["bootstrap"] = bootstrap_binary_classification(
+            predictions, n_bootstrap=n_bootstrap, seed=cfg.get("bootstrap_seed", 0)
+        )
 
     # Save the results
     with open(evaluation_output_file, "w") as f:
