@@ -78,7 +78,7 @@ Off by default. Set `bootstrap.n_resamples` to enable percentile confidence inte
 
 ```bash
 meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_file="$OUTPUT_DIR/results.json" \
-    bootstrap.n_resamples=1000 bootstrap.seed=0 bootstrap.level=0.95
+	bootstrap.n_resamples=1000 bootstrap.seed=0 bootstrap.level=0.95
 ```
 
 This adds a `bootstrap` key:
@@ -138,7 +138,7 @@ columns (one row per subject; subjects missing from it or with a null value are 
 
 ```bash
 meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_file="$OUTPUT_DIR/results.json" \
-    groups_path="$GROUPS_FP" subgroups.min_cell_size=20 subgroups.min_outcome_cell_size=10
+	groups_path="$GROUPS_FP" subgroups.min_cell_size=20 subgroups.min_outcome_cell_size=10
 ```
 
 This adds a `subgroups` key with, for every attribute value, the `samples_equally_weighted` metrics of that
