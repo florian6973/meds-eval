@@ -10,6 +10,7 @@ import polars as pl
 from omegaconf import DictConfig, OmegaConf
 
 from meds_eval.evaluate import evaluate_binary_classification
+from meds_eval.subgroups import DEFAULT_MIN_CELL_SIZE, DEFAULT_MIN_OUTCOME_CELL_SIZE
 
 config_yaml = files("meds_eval").joinpath("configs/meds_eval.yaml")
 
@@ -29,10 +30,26 @@ def main(cfg: DictConfig) -> None:
     evaluation_output_file = Path(cfg.output_file)
     evaluation_output_file.parent.mkdir(exist_ok=True, parents=True)
 
+    # Optional settings; defaults keep the output of older configs unchanged.
+    bootstrap_cfg = cfg.get("bootstrap") or {}
+    subgroups_cfg = cfg.get("subgroups") or {}
+    groups = None
+    if cfg.get("groups_path"):
+        logger.info(f"Loading subgroup attributes '{cfg.groups_path}'")
+        groups = pl.read_parquet(cfg.groups_path)
+
     # Run the evaluation
     logger.info("Running evaluation...")
     result = evaluate_binary_classification(
-        predictions, samples_per_subject=cfg.samples_per_subject, resampling_seed=cfg.resampling_seed
+        predictions,
+        samples_per_subject=cfg.samples_per_subject,
+        resampling_seed=cfg.resampling_seed,
+        bootstrap_n_resamples=int(bootstrap_cfg.get("n_resamples", 0)),
+        bootstrap_seed=int(bootstrap_cfg.get("seed", 0)),
+        bootstrap_level=float(bootstrap_cfg.get("level", 0.95)),
+        groups=groups,
+        min_cell_size=int(subgroups_cfg.get("min_cell_size", DEFAULT_MIN_CELL_SIZE)),
+        min_outcome_cell_size=int(subgroups_cfg.get("min_outcome_cell_size", DEFAULT_MIN_OUTCOME_CELL_SIZE)),
     )
 
     # Save the results

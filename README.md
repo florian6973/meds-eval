@@ -61,6 +61,156 @@ Note that while `predicted_boolean_value` and `predicted_boolean_probability` ar
 them must be present and contain non-null values in order to generate the results. In addition, a schema can
 contain additional fields but at the moment these will not be used in MEDS Evaluation.
 
+# Output
+
+The output JSON always contains the point estimates of the metrics (`binary_accuracy` and `f1_score` when
+`predicted_boolean_value` is given; `roc_auc_score`, `average_precision_score`, `calibration_error` and
+`brier_score` when `predicted_boolean_probability` is given) under two weightings:
+
+- `samples_equally_weighted`: every prediction row counts once.
+- `subjects_equally_weighted`: every subject counts equally (`samples_per_subject` rows are resampled per
+  subject with `resampling_seed`).
+
+## Bootstrapped confidence intervals
+
+Off by default. Set `bootstrap.n_resamples` to enable percentile confidence intervals for the
+`samples_equally_weighted` metrics:
+
+```bash
+meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_file="$OUTPUT_DIR/results.json" \
+    bootstrap.n_resamples=1000 bootstrap.seed=0 bootstrap.level=0.95
+```
+
+This adds a `bootstrap` key:
+
+```json
+{
+  "bootstrap": {
+    "n_resamples": 1000,
+    "seed": 0,
+    "level": 0.95,
+    "method": "percentile",
+    "ci": {
+      "subject": {
+        "roc_auc_score": [
+          0.79,
+          0.83
+        ],
+        "average_precision_score": [
+          0.41,
+          0.47
+        ],
+        "...": "..."
+      },
+      "row": {
+        "roc_auc_score": [
+          0.8,
+          0.82
+        ],
+        "average_precision_score": [
+          0.42,
+          0.46
+        ],
+        "...": "..."
+      }
+    },
+    "n_failed": {
+      "subject": 0,
+      "row": 0
+    }
+  }
+}
+```
+
+- `subject` is a cluster bootstrap: subjects are resampled with replacement and all rows of a drawn subject
+  are kept. Use it when subjects have several predictions, as rows of a subject are correlated and the `row`
+  interval is then too narrow.
+- `row` resamples prediction rows independently.
+- `n_failed` counts the resamples skipped because a metric was undefined (a single class was drawn).
+
+Resamples are represented by multinomial counts passed as sample weights to the metrics, so the data are
+never copied. The subject and row levels use independent random streams derived from `bootstrap.seed`.
+
+## Subgroup metrics (opt-in)
+
+Set `groups_path` to a parquet file with a `subject_id` column and one or more categorical attribute
+columns (one row per subject; subjects missing from it or with a null value are left out of that attribute):
+
+```bash
+meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_file="$OUTPUT_DIR/results.json" \
+    groups_path="$GROUPS_FP" subgroups.min_cell_size=20 subgroups.min_outcome_cell_size=10
+```
+
+This adds a `subgroups` key with, for every attribute value, the `samples_equally_weighted` metrics of that
+subgroup, their subject-level bootstrap interval (if bootstrapping is on), and the difference with the rest
+of the population that has a non-null value for the attribute (`difference_vs_complement`):
+
+```json
+{
+  "subgroups": {
+    "config": {
+      "min_cell_size": 20,
+      "min_outcome_cell_size": 10
+    },
+    "by_attribute": {
+      "sex": {
+        "female": {
+          "roc_auc_score": 0.8,
+          "...": "...",
+          "ci": {
+            "subject": {
+              "roc_auc_score": [
+                0.77,
+                0.83
+              ],
+              "...": "..."
+            }
+          },
+          "difference_vs_complement": {
+            "roc_auc_score": -0.01,
+            "...": "...",
+            "ci": {
+              "subject": {
+                "roc_auc_score": [
+                  -0.04,
+                  0.02
+                ],
+                "...": "..."
+              }
+            }
+          }
+        },
+        "male": {
+          "...": "..."
+        },
+        "<suppressed>": 0
+      }
+    }
+  }
+}
+```
+
+Privacy floors, counted in subjects: a subgroup is reported only if it has at least
+`subgroups.min_cell_size` subjects (default 20), at least `subgroups.min_outcome_cell_size` subjects with a
+positive label and at least as many with a negative label (default 10). Subgroups failing the floors are not
+named; `"<suppressed>"` gives how many there were. A difference with the complement is reported only if the
+complement passes the same floors. Subgroup sizes and outcome counts are never written.
+
+This is a port of the fairness evaluation written by Vincent Jeanselme for `meds-evaluation`.
+
+## Configuration summary
+
+| Key                               | Default | Meaning                                                 |
+| --------------------------------- | ------- | ------------------------------------------------------- |
+| `samples_per_subject`             | 4       | Rows drawn per subject for `subjects_equally_weighted`. |
+| `resampling_seed`                 | 0       | Seed for `subjects_equally_weighted`.                   |
+| `bootstrap.n_resamples`           | 0       | Bootstrap resamples; 0 disables the `bootstrap` key.    |
+| `bootstrap.seed`                  | 0       | Seed of the bootstrap random generator.                 |
+| `bootstrap.level`                 | 0.95    | Confidence level of the percentile intervals.           |
+| `groups_path`                     | null    | Parquet of subject attributes; enables `subgroups`.     |
+| `subgroups.min_cell_size`         | 20      | Minimum number of subjects in a reported subgroup.      |
+| `subgroups.min_outcome_cell_size` | 10      | Minimum positive and negative subjects in a subgroup.   |
+
 # MEDS Ecosystem
 
 MEDS Evaluation pipeline is intended to be used together with
