@@ -71,6 +71,20 @@ The output JSON always contains the point estimates of the metrics (`binary_accu
 - `subjects_equally_weighted`: every subject counts equally (`samples_per_subject` rows are resampled per
   subject with `resampling_seed`).
 
+It also contains `coverage`, the number of subjects and of prediction rows evaluated, rounded to multiples of
+5 as `aces_cohort_stats` rounds cohort counts. Comparing it with the cohort's counts shows whether a model was
+evaluated on its whole cohort split:
+
+```json
+{
+  "coverage": {
+    "n_subjects": 185,
+    "n_samples": 215,
+    "round_counts": 5
+  }
+}
+```
+
 ## Bootstrapped confidence intervals
 
 Off by default. Set `bootstrap.n_resamples` to enable percentile confidence intervals for the
@@ -78,7 +92,7 @@ Off by default. Set `bootstrap.n_resamples` to enable percentile confidence inte
 
 ```bash
 meds-eval-cli predictions_path="$PREDICTIONS_FP_GLOB" output_file="$OUTPUT_DIR/results.json" \
-	bootstrap.n_resamples=1000 bootstrap.seed=0 bootstrap.level=0.95
+	bootstrap.n_resamples=1000 bootstrap.level=0.95 bootstrap.draws.n=200
 ```
 
 This adds a `bootstrap` key:
@@ -86,8 +100,9 @@ This adds a `bootstrap` key:
 ```json
 {
   "bootstrap": {
+    "scheme": "poisson-hash-v1",
+    "key_id": "1f7a0165fc9baf8a",
     "n_resamples": 1000,
-    "seed": 0,
     "level": 0.95,
     "method": "percentile",
     "ci": {
@@ -117,6 +132,21 @@ This adds a `bootstrap` key:
     "n_failed": {
       "subject": 0,
       "row": 0
+    },
+    "draws": {
+      "n": 200,
+      "subject": {
+        "roc_auc_score": [
+          0.8123,
+          0.8051,
+          "..."
+        ],
+        "average_precision_score": [
+          0.4412,
+          0.4307,
+          "..."
+        ]
+      }
     }
   }
 }
@@ -128,8 +158,47 @@ This adds a `bootstrap` key:
 - `row` resamples prediction rows independently.
 - `n_failed` counts the resamples skipped because a metric was undefined (a single class was drawn).
 
-Resamples are represented by multinomial counts passed as sample weights to the metrics, so the data are
-never copied. The subject and row levels use independent random streams derived from `bootstrap.seed`.
+Resamples are represented by counts passed as sample weights to the metrics, so the data are never copied.
+
+### Shared draws (`poisson-hash-v1`)
+
+Draws are designed so that models evaluated separately, by different people, are resampled identically. Then
+their per-draw metrics can be paired: the difference between two models in draw `b` is computed on the same
+reweighted subjects, which keeps the correlation between models scored on the same patients. Independent
+resampling would give differences with too wide a spread.
+
+Each unit (a subject at the `subject` level, a row at the `row` level) gets a count in draw `b` that depends
+only on the key, the unit and `b` (a Poisson bootstrap):
+
+1. Base hash `h`: the first 8 bytes, read little-endian, of `blake2b(text, digest_size=8)`, where `text` is the
+   key followed by the unit's fields, each preceded by `\x1f`, in UTF-8. A subject's field is its
+   `subject_id`; a row's fields are its `subject_id` and its `prediction_time` in integer microseconds since the
+   epoch. Integers are written in base 10.
+2. `x = splitmix64(h + b * 0x9E3779B97F4A7C15)`, all modulo 2^64, and `u = (x >> 11) / 2^53`.
+3. The count is the smallest `k` with `u < P(K <= k)` for `K ~ Poisson(1)`.
+
+A subject's count applies to all of its rows. Unlike a multinomial bootstrap, a unit's count does not depend on
+which other units are present, so a model that misses a few subjects still shares every other subject's
+counts. The number of units drawn varies around their number by about its square root, which changes the
+intervals negligibly at cohort sizes. Rows with the same subject and prediction time are one unit.
+
+`bootstrap.key` (default `meds-dev-public-v1`) chooses the draws; only `key_id`, the first 16 hex digits of
+its sha256, is written. Results can be paired only if they share `scheme` and `key_id`. A secret key must be
+passed through `bootstrap.key_env`, the name of an environment variable, since the configuration is logged.
+
+### Published draws (opt-in)
+
+`bootstrap.draws.n` publishes the values of draws `0..n-1` (default 0: none), aligned on `b` (`null` when a
+draw was undefined), rounded to 4 decimals. They feed paired comparisons and rank plots. Privacy rules:
+
+- Only rank metrics (`roc_auc_score`, `average_precision_score`). For averaged metrics (accuracy, F1, Brier
+  score, calibration error), each draw is a known weighted average of per-subject terms, and enough draws give
+  those terms back. Asking for others is an error.
+- Only with at least `bootstrap.draws.min_subjects_per_draw * n` subjects (default 10 per draw), and at least
+  `subgroups.min_outcome_cell_size` positive and negative subjects. Otherwise `draws` is
+  `{"n": 0, "withheld": "too_few_subjects" | "outcome_floor"}`.
+- Only for `bootstrap.draws.levels` (default `[subject]`). Row-level draws ignore the correlation between a
+  subject's rows, so differences computed from them are too narrow; add `row` only to study that.
 
 ## Subgroup metrics (opt-in)
 
@@ -200,16 +269,20 @@ This is a port of the fairness evaluation written by Vincent Jeanselme for `meds
 
 ## Configuration summary
 
-| Key                               | Default | Meaning                                                 |
-| --------------------------------- | ------- | ------------------------------------------------------- |
-| `samples_per_subject`             | 4       | Rows drawn per subject for `subjects_equally_weighted`. |
-| `resampling_seed`                 | 0       | Seed for `subjects_equally_weighted`.                   |
-| `bootstrap.n_resamples`           | 0       | Bootstrap resamples; 0 disables the `bootstrap` key.    |
-| `bootstrap.seed`                  | 0       | Seed of the bootstrap random generator.                 |
-| `bootstrap.level`                 | 0.95    | Confidence level of the percentile intervals.           |
-| `groups_path`                     | null    | Parquet of subject attributes; enables `subgroups`.     |
-| `subgroups.min_cell_size`         | 20      | Minimum number of subjects in a reported subgroup.      |
-| `subgroups.min_outcome_cell_size` | 10      | Minimum positive and negative subjects in a subgroup.   |
+| Key                                     | Default              | Meaning                                                 |
+| --------------------------------------- | -------------------- | ------------------------------------------------------- |
+| `samples_per_subject`                   | 4                    | Rows drawn per subject for `subjects_equally_weighted`. |
+| `resampling_seed`                       | 0                    | Seed for `subjects_equally_weighted`.                   |
+| `bootstrap.n_resamples`                 | 0                    | Bootstrap resamples; 0 disables the `bootstrap` key.    |
+| `bootstrap.key`                         | `meds-dev-public-v1` | Resampling key; same key, same draws.                   |
+| `bootstrap.key_env`                     | null                 | Environment variable holding a secret key.              |
+| `bootstrap.draws.n`                     | 0                    | Draws to publish (rank metrics only, behind floors).    |
+| `bootstrap.draws.levels`                | `[subject]`          | Levels whose draws are published.                       |
+| `bootstrap.draws.min_subjects_per_draw` | 10                   | Subjects required per published draw.                   |
+| `bootstrap.level`                       | 0.95                 | Confidence level of the percentile intervals.           |
+| `groups_path`                           | null                 | Parquet of subject attributes; enables `subgroups`.     |
+| `subgroups.min_cell_size`               | 20                   | Minimum number of subjects in a reported subgroup.      |
+| `subgroups.min_outcome_cell_size`       | 10                   | Minimum positive and negative subjects in a subgroup.   |
 
 # MEDS Ecosystem
 

@@ -14,6 +14,7 @@ complement) is a port of Vincent Jeanselme's work on the ``fairness_bootstapp`` 
 - reports a difference with the complement only if the complement passes the same floors.
 """
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -102,6 +103,20 @@ def align_groups(
         pl.DataFrame({subject_id_col: subject_ids}).cast({subject_id_col: pl.Int64}).with_row_index(row_col)
     )
     return rows.join(groups, on=subject_id_col, how="left").sort(row_col).select(attributes)
+
+
+def round_count(n: int, base: int) -> int:
+    """Rounds a count to the nearest multiple of ``base``, halves up, as ``aces_cohort_stats`` does.
+
+    Examples:
+        >>> round_count(1279, 5), round_count(132, 5), round_count(132, 1)
+        (1280, 130, 132)
+        >>> round_count(2, 5), round_count(3, 5)
+        (0, 5)
+    """
+    if base <= 1:
+        return int(n)
+    return int(base * math.floor(n / base + 0.5))
 
 
 def passes_floors(

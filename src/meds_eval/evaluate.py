@@ -24,8 +24,12 @@ from sklearn.calibration import calibration_curve
 from sklearn.metrics import accuracy_score, average_precision_score, brier_score_loss, f1_score, roc_auc_score
 
 from meds_eval.bootstrap import (
+    DEFAULT_KEY,
+    SCHEME,
+    key_id,
     percentile_bootstrap,
     resampling_weights,
+    unit_hashes,
     weighted_binary_classification_metrics,
 )
 from meds_eval.schema import PredictionSchema
@@ -36,8 +40,16 @@ from meds_eval.subgroups import (
     Subgroup,
     align_groups,
     define_subgroups,
+    round_count,
 )
 from meds_eval.utils import _resample
+
+# Metrics whose per-draw values may be published. They are rank statistics: a draw is not a weighted average
+# of per-subject terms, so many draws over known weights do not give back per-subject values, as they would
+# for accuracy, F1, Brier score or calibration error.
+DRAWABLE_METRICS = ("roc_auc_score", "average_precision_score")
+DEFAULT_MIN_SUBJECTS_PER_DRAW = 10
+COUNT_ROUNDING = 5
 
 # TODO: input processing for different types of tasks
 #   detect which set of metrics to obtain based on the task and the contents of the model prediction dataframe
@@ -58,8 +70,12 @@ def evaluate_binary_classification(
     resampling_seed=0,
     *,
     bootstrap_n_resamples: int = 0,
-    bootstrap_seed: int = 0,
+    bootstrap_key: str = DEFAULT_KEY,
     bootstrap_level: float = 0.95,
+    bootstrap_n_draws: int = 0,
+    bootstrap_draw_levels: tuple[str, ...] = ("subject",),
+    bootstrap_draw_metrics: tuple[str, ...] = DRAWABLE_METRICS,
+    min_subjects_per_draw: int = DEFAULT_MIN_SUBJECTS_PER_DRAW,
     groups: pl.DataFrame | None = None,
     min_cell_size: int = DEFAULT_MIN_CELL_SIZE,
     min_outcome_cell_size: int = DEFAULT_MIN_OUTCOME_CELL_SIZE,
@@ -74,8 +90,17 @@ def evaluate_binary_classification(
         resampling_seed: random seed for resampling the dataframe.
         bootstrap_n_resamples: number of bootstrap resamples for the confidence intervals; 0 (default)
             disables bootstrapping and the "bootstrap" output key.
-        bootstrap_seed: seed of the numpy random generator used for bootstrapping.
+        bootstrap_key: the resampling key. Draws depend only on the key, the subject (or row) and the draw
+            index, so models evaluated with the same key on the same subjects get the same draws. Only its
+            `key_id` is written to the output.
         bootstrap_level: confidence level of the percentile intervals, in (0, 1).
+        bootstrap_n_draws: number of per-draw values to publish (draws ``0..n-1``), 0 for none. Draws are
+            published only for `DRAWABLE_METRICS`, and only when there are at least
+            ``min_subjects_per_draw * bootstrap_n_draws`` subjects and ``min_outcome_cell_size`` positive and
+            negative subjects; otherwise the output says why they were withheld.
+        bootstrap_draw_levels: the levels (``"subject"``, ``"row"``) whose draws are published.
+        bootstrap_draw_metrics: the metrics whose draws are published; a subset of `DRAWABLE_METRICS`.
+        min_subjects_per_draw: subjects needed per published draw.
         groups: optional dataframe with a "subject_id" column and categorical attribute columns (one row per
             subject); when given, metrics are also reported per attribute value under "subgroups".
         min_cell_size: minimum number of subjects in a reported subgroup.
@@ -94,6 +119,18 @@ def evaluate_binary_classification(
         raise ValueError(f"bootstrap_n_resamples must be >= 0, got {bootstrap_n_resamples}.")
     if not 0 < bootstrap_level < 1:
         raise ValueError(f"bootstrap_level must be in (0, 1), got {bootstrap_level}.")
+    if not 0 <= bootstrap_n_draws <= bootstrap_n_resamples:
+        raise ValueError(
+            f"bootstrap_n_draws must be between 0 and bootstrap_n_resamples ({bootstrap_n_resamples}), got "
+            f"{bootstrap_n_draws}."
+        )
+    if not_drawable := set(bootstrap_draw_metrics) - set(DRAWABLE_METRICS):
+        raise ValueError(
+            f"Draws can only be published for {list(DRAWABLE_METRICS)}, not {sorted(not_drawable)}: many "
+            "draws of an averaged metric over known weights give back per-subject values."
+        )
+    if bad_levels := set(bootstrap_draw_levels) - {"subject", "row"}:
+        raise ValueError(f"Unknown draw levels {sorted(bad_levels)}; expected 'subject' and/or 'row'.")
 
     # Verify the dataframe schema to contain required fields for the binary classification metrics. Columns
     # the schema does not define (e.g. an `event_id` written by some models) are irrelevant to evaluation and
@@ -133,6 +170,15 @@ def evaluate_binary_classification(
         "subjects_equally_weighted": _get_binary_classification_metrics(
             true_values_resampled, predicted_values_resampled, predicted_probabilities_resampled
         ),
+        # Rounded like `aces_cohort_stats` counts, so a consumer can check that the model was evaluated on its
+        # whole cohort split.
+        "coverage": {
+            "n_subjects": round_count(
+                predictions[PredictionSchema.subject_id_name].n_unique(), COUNT_ROUNDING
+            ),
+            "n_samples": round_count(len(predictions), COUNT_ROUNDING),
+            "round_counts": COUNT_ROUNDING,
+        },
     }
 
     if bootstrap_n_resamples > 0 or groups is not None:
@@ -142,8 +188,12 @@ def evaluate_binary_classification(
                 predicted_values,
                 predicted_probabilities,
                 n_resamples=bootstrap_n_resamples,
-                seed=bootstrap_seed,
+                key=bootstrap_key,
                 level=bootstrap_level,
+                n_draws=bootstrap_n_draws,
+                draw_levels=tuple(bootstrap_draw_levels),
+                draw_metrics=tuple(bootstrap_draw_metrics),
+                min_subjects_per_draw=min_subjects_per_draw,
                 groups=groups,
                 min_cell_size=min_cell_size,
                 min_outcome_cell_size=min_outcome_cell_size,
@@ -158,8 +208,12 @@ def _evaluate_uncertainty_and_subgroups(
     predicted_values: pl.Series | None,
     predicted_probabilities: pl.Series | None,
     n_resamples: int,
-    seed: int,
+    key: str,
     level: float,
+    n_draws: int,
+    draw_levels: tuple[str, ...],
+    draw_metrics: tuple[str, ...],
+    min_subjects_per_draw: int,
     groups: pl.DataFrame | None,
     min_cell_size: int,
     min_outcome_cell_size: int,
@@ -167,22 +221,23 @@ def _evaluate_uncertainty_and_subgroups(
     """Computes the optional "bootstrap" and "subgroups" output blocks.
 
     All bootstrap intervals are for the sample-weighted metrics (the "samples_equally_weighted" point
-    estimates). The subject-level and row-level resamples are drawn from two independent streams spawned from
-    ``seed``, so each level is reproducible on its own. Subgroup intervals reuse the subject-level resamples
-    of the whole population, restricted to the subgroup's rows.
+    estimates). Draws are hash-based Poisson resamples (see `meds_eval.bootstrap`): a subject's (or row's)
+    count in draw ``b`` depends only on ``key``, the subject (or row) and ``b``. Subgroup intervals reuse the
+    subject-level resamples of the whole population, restricted to the subgroup's rows.
     """
     y_true = predictions[PredictionSchema.boolean_value_name].to_numpy()
     y_pred = None if predicted_values is None else predicted_values.to_numpy()
     y_prob = None if predicted_probabilities is None else predicted_probabilities.to_numpy()
     subject_ids = predictions[PredictionSchema.subject_id_name].to_numpy()
+    times = predictions[PredictionSchema.prediction_time_name].dt.epoch("us").to_numpy()
     if y_prob is not None:
         # The metrics are invariant to row order, and sklearn's ranking metrics sort the scores on every call:
         # pre-sorting by score makes those repeated sorts much cheaper.
         order = np.argsort(y_prob, kind="stable")
-        y_true, y_prob, subject_ids = y_true[order], y_prob[order], subject_ids[order]
+        y_true, y_prob, subject_ids, times = y_true[order], y_prob[order], subject_ids[order], times[order]
         y_pred = None if y_pred is None else y_pred[order]
-    _, subject_index = np.unique(subject_ids, return_inverse=True)
-    n_subjects = int(subject_index.max()) + 1
+    unique_subjects, subject_index = np.unique(subject_ids, return_inverse=True)
+    n_subjects = len(unique_subjects)
 
     def metrics(w: np.ndarray) -> dict[str, float] | None:
         return weighted_binary_classification_metrics(y_true, y_pred, y_prob, w)
@@ -197,25 +252,39 @@ def _evaluate_uncertainty_and_subgroups(
     out = {}
     ci = {}
     if n_resamples > 0:
-        subject_rng, row_rng = (np.random.default_rng(s) for s in np.random.SeedSequence(seed).spawn(2))
-        ci, n_failed_subject = percentile_bootstrap(
+        subject_base = unit_hashes(key, ((s,) for s in unique_subjects))
+        row_base = unit_hashes(key, zip(subject_ids, times, strict=True))
+        ci, n_failed_subject, subject_draws = percentile_bootstrap(
             _subject_level_statistics(metrics, subgroups),
-            resampling_weights("subject", subject_index, n_subjects, n_resamples, subject_rng),
+            resampling_weights("subject", subject_base, subject_index, row_base, n_resamples),
             level,
         )
-        row_ci, n_failed_row = percentile_bootstrap(
+        row_ci, n_failed_row, row_draws = percentile_bootstrap(
             {"all": metrics},
-            resampling_weights("row", subject_index, n_subjects, n_resamples, row_rng),
+            resampling_weights("row", subject_base, subject_index, row_base, n_resamples),
             level,
         )
         out["bootstrap"] = {
+            "scheme": SCHEME,
+            "key_id": key_id(key),
             "n_resamples": n_resamples,
-            "seed": seed,
             "level": level,
             "method": "percentile",
             "ci": {"subject": ci["all"], "row": row_ci["all"]},
             "n_failed": {"subject": n_failed_subject["all"], "row": n_failed_row["all"]},
         }
+        if n_draws > 0:
+            out["bootstrap"]["draws"] = _published_draws(
+                {"subject": subject_draws["all"], "row": row_draws["all"]},
+                n_draws=n_draws,
+                levels=draw_levels,
+                metrics=draw_metrics,
+                n_subjects=n_subjects,
+                subject_index=subject_index,
+                y_true=y_true,
+                min_subjects_per_draw=min_subjects_per_draw,
+                min_outcome_cell_size=min_outcome_cell_size,
+            )
 
     if groups is not None:
         by_attribute = {}
@@ -231,6 +300,49 @@ def _evaluate_uncertainty_and_subgroups(
             "by_attribute": by_attribute,
         }
 
+    return out
+
+
+def _published_draws(
+    draws: dict[str, list[dict[str, float] | None]],
+    *,
+    n_draws: int,
+    levels: tuple[str, ...],
+    metrics: tuple[str, ...],
+    n_subjects: int,
+    subject_index: np.ndarray,
+    y_true: np.ndarray,
+    min_subjects_per_draw: int,
+    min_outcome_cell_size: int,
+) -> dict:
+    """The per-draw values to publish, or why they are withheld.
+
+    Values are rounded to 4 decimals and stay aligned on the draw index: an undefined draw is ``None``.
+
+    Examples:
+        >>> draws = {"subject": [{"roc_auc_score": 0.81234, "brier_score": 0.1}, None]}
+        >>> y_true = np.array([True, False] * 20)
+        >>> kwargs = dict(n_draws=2, levels=("subject",), metrics=("roc_auc_score",),
+        ...               subject_index=np.arange(40), y_true=y_true, min_outcome_cell_size=10)
+        >>> _published_draws(draws, n_subjects=40, min_subjects_per_draw=10, **kwargs)
+        {'n': 2, 'subject': {'roc_auc_score': [0.8123, None]}}
+        >>> _published_draws(draws, n_subjects=40, min_subjects_per_draw=30, **kwargs)
+        {'n': 0, 'withheld': 'too_few_subjects'}
+    """
+    positive = np.bincount(subject_index, weights=y_true, minlength=n_subjects) > 0
+    negative = np.bincount(subject_index, weights=~y_true, minlength=n_subjects) > 0
+    if n_subjects < min_subjects_per_draw * n_draws:
+        return {"n": 0, "withheld": "too_few_subjects"}
+    if min(int(positive.sum()), int(negative.sum())) < min_outcome_cell_size:
+        return {"n": 0, "withheld": "outcome_floor"}
+    out = {"n": n_draws}
+    for level in levels:
+        out[level] = {
+            metric: [
+                None if d is None or metric not in d else round(d[metric], 4) for d in draws[level][:n_draws]
+            ]
+            for metric in metrics
+        }
     return out
 
 

@@ -63,7 +63,11 @@ EXPECTED_OUTPUT_SMALL = {
             "brier_score": 0.22000000000000006,
         }
     ),
+    # 3 subjects and 3 samples, rounded to multiples of 5 like aces_cohort_stats counts.
+    "coverage": {"n_subjects": 5, "n_samples": 5, "round_counts": 5},
 }
+
+COVERAGE_SMALL = EXPECTED_OUTPUT_SMALL["coverage"]
 
 
 def test_main_binary_classification():
@@ -116,7 +120,7 @@ def test_evaluate_binary_classification_small_null_values():
         ),
     }
 
-    assert evaluate_binary_classification(input) == expected_output
+    assert evaluate_binary_classification(input) == {**expected_output, "coverage": COVERAGE_SMALL}
 
 
 def test_evaluate_binary_classification_without_predicted_values():
@@ -134,7 +138,7 @@ def test_evaluate_binary_classification_without_predicted_values():
         for weighting in ("samples_equally_weighted", "subjects_equally_weighted")
     }
 
-    assert evaluate_binary_classification(input) == expected_output
+    assert evaluate_binary_classification(input) == {**expected_output, "coverage": COVERAGE_SMALL}
 
 
 def test_evaluate_binary_classification_small_null_probabilities():
@@ -169,7 +173,7 @@ def test_evaluate_binary_classification_small_null_probabilities():
         ),
     }
 
-    assert evaluate_binary_classification(input) == expected_output
+    assert evaluate_binary_classification(input) == {**expected_output, "coverage": COVERAGE_SMALL}
 
 
 # TODO add tests for schema validation

@@ -1,6 +1,6 @@
 """Tests for bootstrapped confidence intervals and privacy-floored subgroup metrics (synthetic data only)."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 import polars as pl
@@ -43,7 +43,10 @@ def make_predictions(
     df = pl.DataFrame(
         {
             "subject_id": subject_ids,
-            "prediction_time": [datetime(2020, 1, 1)] * n,
+            # Distinct times within a subject: a row is identified by (subject, prediction time).
+            "prediction_time": [
+                datetime(2020, 1, 1) + timedelta(days=int(i % rows_per_subject)) for i in range(n)
+            ],
             "boolean_value": labels,
             "predicted_boolean_value": probs > 0.5,
             "predicted_boolean_probability": probs,
@@ -62,8 +65,9 @@ def test_ci_contains_point_estimate():
 
     bootstrap = result["bootstrap"]
     assert {k: v for k, v in bootstrap.items() if k not in ("ci", "n_failed")} == {
+        "scheme": "poisson-hash-v1",
+        "key_id": "1f7a0165fc9baf8a",
         "n_resamples": 200,
-        "seed": 0,
         "level": 0.95,
         "method": "percentile",
     }
@@ -85,21 +89,82 @@ def test_subject_ci_wider_than_row_ci_for_clustered_subjects():
     assert width(ci["subject"]["roc_auc_score"]) > 2 * width(ci["row"]["roc_auc_score"])
 
 
-def test_bootstrap_is_deterministic_given_seed():
+def test_bootstrap_is_deterministic_given_key():
     predictions = make_predictions(n_subjects=50)
-    a = evaluate_binary_classification(predictions, bootstrap_n_resamples=50, bootstrap_seed=3)
-    b = evaluate_binary_classification(predictions, bootstrap_n_resamples=50, bootstrap_seed=3)
-    c = evaluate_binary_classification(predictions, bootstrap_n_resamples=50, bootstrap_seed=4)
+    a = evaluate_binary_classification(predictions, bootstrap_n_resamples=50, bootstrap_key="k1")
+    b = evaluate_binary_classification(predictions, bootstrap_n_resamples=50, bootstrap_key="k1")
+    c = evaluate_binary_classification(predictions, bootstrap_n_resamples=50, bootstrap_key="k2")
     assert a == b
     assert a["bootstrap"]["ci"] != c["bootstrap"]["ci"]
+    assert a["bootstrap"]["key_id"] != c["bootstrap"]["key_id"]
     assert a["samples_equally_weighted"] == c["samples_equally_weighted"]
+
+
+def _draws(predictions: pl.DataFrame, **kwargs) -> dict:
+    kwargs = {"bootstrap_n_resamples": 50, "bootstrap_n_draws": 50, "min_subjects_per_draw": 1, **kwargs}
+    return evaluate_binary_classification(predictions, **kwargs)["bootstrap"]["draws"]
+
+
+def test_draws_are_shared_across_models_and_row_order():
+    """Two models scored on the same subjects get the same resamples, so their draws can be paired."""
+    predictions = make_predictions(n_subjects=300)
+    other_model = predictions.with_columns(
+        (pl.col("predicted_boolean_probability") ** 2).alias("predicted_boolean_probability")
+    )
+    a = _draws(predictions, bootstrap_draw_levels=("subject", "row"))
+    shuffled = _draws(
+        predictions.sample(fraction=1.0, shuffle=True, seed=1), bootstrap_draw_levels=("subject", "row")
+    )
+    assert a == shuffled
+
+    # A monotone transform of the scores leaves AUROC unchanged on every resample, so paired differences are
+    # exactly zero: only possible when both models see the same resample in each draw.
+    b = _draws(other_model)
+    assert a["subject"]["roc_auc_score"] == b["subject"]["roc_auc_score"]
+
+    # Dropping a few subjects changes those subjects' contribution only: most draws stay close, whereas an
+    # independent resampling would decorrelate them.
+    fewer = _draws(predictions.filter(pl.col("subject_id") >= 3))
+    diffs = np.abs(np.array(a["subject"]["roc_auc_score"]) - np.array(fewer["subject"]["roc_auc_score"]))
+    assert np.median(diffs) < 0.01
+
+
+def test_draws_are_published_only_for_rank_metrics_above_the_floors():
+    predictions = make_predictions(n_subjects=300)
+    draws = _draws(predictions, bootstrap_n_draws=20, min_subjects_per_draw=10)
+    assert draws["n"] == 20
+    assert set(draws) == {"n", "subject"}
+    assert set(draws["subject"]) == {"roc_auc_score", "average_precision_score"}
+    assert all(len(v) == 20 for v in draws["subject"].values())
+
+    assert _draws(predictions, bootstrap_n_draws=50, min_subjects_per_draw=10) == {
+        "n": 0,
+        "withheld": "too_few_subjects",
+    }
+    assert _draws(predictions, min_outcome_cell_size=1000) == {"n": 0, "withheld": "outcome_floor"}
+
+    with pytest.raises(ValueError, match="Draws can only be published"):
+        _draws(predictions, bootstrap_draw_metrics=("brier_score",))
+    with pytest.raises(ValueError, match="bootstrap_n_draws"):
+        _draws(predictions, bootstrap_n_draws=51)
+
+
+def test_coverage_is_rounded():
+    predictions = make_predictions(n_subjects=203, rows_per_subject=3)
+    assert evaluate_binary_classification(predictions)["coverage"] == {
+        "n_subjects": 205,
+        "n_samples": 610,
+        "round_counts": 5,
+    }
 
 
 def test_no_resamples_leaves_output_unchanged():
     predictions = make_predictions(n_subjects=30)
     default = evaluate_binary_classification(predictions)
-    assert set(default) == {"samples_equally_weighted", "subjects_equally_weighted"}
-    assert evaluate_binary_classification(predictions, bootstrap_n_resamples=0, bootstrap_seed=7) == default
+    assert set(default) == {"samples_equally_weighted", "subjects_equally_weighted", "coverage"}
+    assert (
+        evaluate_binary_classification(predictions, bootstrap_n_resamples=0, bootstrap_key="other") == default
+    )
 
     with_bootstrap = evaluate_binary_classification(predictions, bootstrap_n_resamples=20)
     for key in default:
@@ -231,14 +296,20 @@ def test_cli_with_bootstrap_and_groups(tmp_path):
             "output_file": str(output_file),
             "samples_per_subject": 4,
             "resampling_seed": 0,
-            "bootstrap": {"n_resamples": 20, "seed": 1, "level": 0.9},
+            "bootstrap": {"n_resamples": 20, "key": "k", "level": 0.9, "draws": {"n": 0}},
             "groups_path": str(groups_path),
             "subgroups": {"min_cell_size": 20, "min_outcome_cell_size": 10},
         }
     )
     main(cfg)
     result = json.loads(output_file.read_text())
-    assert set(result) == {"samples_equally_weighted", "subjects_equally_weighted", "bootstrap", "subgroups"}
+    assert set(result) == {
+        "samples_equally_weighted",
+        "subjects_equally_weighted",
+        "coverage",
+        "bootstrap",
+        "subgroups",
+    }
     assert result["bootstrap"]["level"] == 0.9
     assert result["bootstrap"]["n_resamples"] == 20
 
@@ -246,4 +317,4 @@ def test_cli_with_bootstrap_and_groups(tmp_path):
     cfg.groups_path = None
     main(cfg)
     result = json.loads(output_file.read_text())
-    assert set(result) == {"samples_equally_weighted", "subjects_equally_weighted"}
+    assert set(result) == {"samples_equally_weighted", "subjects_equally_weighted", "coverage"}

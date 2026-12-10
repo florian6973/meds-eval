@@ -7,14 +7,22 @@ dataframe but avoids copying data.
 
 Two resampling levels are supported:
 
-- ``"subject"``: a cluster bootstrap. Subjects are drawn with replacement and every row of a drawn subject is
-  kept, i.e. the multinomial count of each subject is broadcast to all of its rows. This respects the
-  correlation between rows of the same subject.
-- ``"row"``: rows are drawn with replacement independently of their subject.
+- ``"subject"``: a cluster bootstrap. Each subject gets a count and every one of its rows gets that count.
+  This respects the correlation between rows of the same subject.
+- ``"row"``: each row gets its own count, independently of its subject.
+
+Counts follow the Poisson bootstrap (scheme ``poisson-hash-v1``): a unit's count in draw ``b`` is Poisson(1),
+derived deterministically from a hash of a key, the unit and ``b`` (see `poisson_counts`). Unlike a
+multinomial bootstrap, a unit's count does not depend on which other units are present, so two models
+evaluated separately on the same subjects get the same draws, and their per-draw metrics can be paired. The
+number of units drawn varies around their number by about its square root, which is negligible at cohort
+sizes.
 """
 
+import hashlib
+import math
 import warnings
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 
 import numpy as np
 from sklearn.metrics import accuracy_score, average_precision_score, brier_score_loss, f1_score, roc_auc_score
@@ -152,50 +160,117 @@ def weighted_binary_classification_metrics(
     return results
 
 
-def resampling_weights(
-    level: str, subject_index: np.ndarray, n_subjects: int, n_resamples: int, rng: np.random.Generator
-) -> Iterator[np.ndarray]:
-    """Yields per-row multinomial resampling weights.
+SCHEME = "poisson-hash-v1"
+DEFAULT_KEY = "meds-dev-public-v1"
 
-    Args:
-        level: ``"subject"`` (cluster bootstrap) or ``"row"``.
-        subject_index: for each row, the index in ``[0, n_subjects)`` of its subject.
-        n_subjects: the number of distinct subjects.
-        n_resamples: number of weight vectors to yield.
-        rng: the random generator to draw from.
+_GOLDEN = np.uint64(0x9E3779B97F4A7C15)
+_MIX1 = np.uint64(0xBF58476D1CE4E5B9)
+_MIX2 = np.uint64(0x94D049BB133111EB)
+# Cumulative Poisson(1) probabilities P(K <= k) for k = 0..19; the tail beyond is below 1e-18.
+_POISSON1_CDF = np.cumsum([math.exp(-1) / math.factorial(k) for k in range(20)])
 
-    Yields:
-        Integer weight vectors of length ``len(subject_index)``.
+
+def key_id(key: str) -> str:
+    """A short public identifier of a resampling key: the first 16 hex digits of its sha256.
 
     Examples:
+        >>> key_id("meds-dev-public-v1")
+        '1f7a0165fc9baf8a'
+    """
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def unit_hashes(key: str, units: Iterable[tuple]) -> np.ndarray:
+    """The 64-bit base hash of each resampling unit (a subject, or a row) under ``key``.
+
+    The hash of a unit is the first 8 bytes, read little-endian, of ``blake2b(text, digest_size=8)`` where
+    ``text`` is ``key`` followed by the unit's fields, each preceded by the separator ``\x1f``, all UTF-8. A
+    subject's fields are ``(subject_id,)``; a row's are ``(subject_id, prediction_time)`` with the prediction
+    time in integer microseconds since the epoch. Integers are written in base 10.
+
+    Examples:
+        >>> unit_hashes("k", [(1,), (2,)]).dtype
+        dtype('uint64')
+        >>> bool(unit_hashes("k", [(1,)])[0] == unit_hashes("k", [(1,)])[0])
+        True
+        >>> bool(unit_hashes("k", [(1,)])[0] == unit_hashes("other", [(1,)])[0])
+        False
+    """
+    out = []
+    for fields in units:
+        text = key + "".join("\x1f" + str(int(f)) for f in fields)
+        out.append(int.from_bytes(hashlib.blake2b(text.encode(), digest_size=8).digest(), "little"))
+    return np.array(out, dtype=np.uint64)
+
+
+def _splitmix64(x: np.ndarray) -> np.ndarray:
+    z = x + _GOLDEN
+    z = (z ^ (z >> np.uint64(30))) * _MIX1
+    z = (z ^ (z >> np.uint64(27))) * _MIX2
+    return z ^ (z >> np.uint64(31))
+
+
+def poisson_counts(base: np.ndarray, b: int) -> np.ndarray:
+    """The Poisson(1) count of each unit in draw ``b``.
+
+    Draw ``b`` of a unit with base hash ``h`` takes ``x = splitmix64(h + b * 0x9E3779B97F4A7C15)`` (all modulo
+    2**64), turns its top 53 bits into ``u = (x >> 11) / 2**53`` in [0, 1), and returns the smallest ``k``
+    with ``u < P(K <= k)`` for ``K ~ Poisson(1)``. A unit's count depends only on the key, the unit and
+    ``b``, so every model evaluated on that unit gets the same count, whatever other units it was evaluated
+    on.
+
+    Examples:
+        >>> base = unit_hashes("k", [(s,) for s in range(20000)])
+        >>> counts = np.stack([poisson_counts(base, b) for b in range(5)])
+        >>> round(float(counts.mean()), 1), round(float(counts.var()), 1)  # Poisson(1): mean 1, variance 1
+        (1.0, 1.0)
+        >>> bool((poisson_counts(base[:10], 3) == counts[3, :10]).all())  # independent of the other units
+        True
+        >>> bool((counts[0] == counts[1]).all())
+        False
+    """
+    with np.errstate(over="ignore"):
+        x = _splitmix64(base + np.uint64(b) * _GOLDEN)
+    u = (x >> np.uint64(11)).astype(np.float64) * (1.0 / 2**53)
+    return np.searchsorted(_POISSON1_CDF, u, side="right").astype(np.int64)
+
+
+def resampling_weights(
+    level: str, subject_base: np.ndarray, subject_index: np.ndarray, row_base: np.ndarray, n_resamples: int
+) -> Iterator[np.ndarray]:
+    """Yields the per-row weights of draws ``0, 1, ..., n_resamples - 1``.
+
+    Args:
+        level: ``"subject"`` (each subject's count applies to all of its rows) or ``"row"``.
+        subject_base: the base hash of each distinct subject (see `unit_hashes`).
+        subject_index: for each row, the index of its subject in ``subject_base``.
+        row_base: the base hash of each row.
+        n_resamples: number of draws.
+
+    Examples:
+        >>> subject_base = unit_hashes("k", [(1,), (2,), (3,)])
         >>> subject_index = np.array([0, 0, 0, 1, 2])
-        >>> rng = np.random.default_rng(0)
-        >>> ws = list(resampling_weights("subject", subject_index, 3, 50, rng))
+        >>> row_base = unit_hashes("k", [(1, 0), (1, 1), (1, 2), (2, 0), (3, 0)])
+        >>> ws = list(resampling_weights("subject", subject_base, subject_index, row_base, 50))
         >>> all(w[0] == w[1] == w[2] for w in ws)  # a subject's rows are drawn together
         True
-        >>> all(w[[0, 3, 4]].sum() == 3 for w in ws)  # 3 subjects are drawn each time
-        True
-        >>> all(w.sum() == 5 for w in resampling_weights("row", subject_index, 3, 50, rng))
-        True
-        >>> next(resampling_weights("visit", subject_index, 3, 1, rng))
+        >>> next(resampling_weights("visit", subject_base, subject_index, row_base, 1))
         Traceback (most recent call last):
         ...
         ValueError: Unknown bootstrap level 'visit'; expected one of ('subject', 'row').
     """
     if level not in BOOTSTRAP_LEVELS:
         raise ValueError(f"Unknown bootstrap level '{level}'; expected one of {BOOTSTRAP_LEVELS}.")
-    n_rows = len(subject_index)
-    for _ in range(n_resamples):
+    for b in range(n_resamples):
         if level == "subject":
-            counts = np.bincount(rng.integers(0, n_subjects, n_subjects), minlength=n_subjects)
-            yield counts[subject_index]
+            yield poisson_counts(subject_base, b)[subject_index]
         else:
-            yield np.bincount(rng.integers(0, n_rows, n_rows), minlength=n_rows)
+            yield poisson_counts(row_base, b)
 
 
 def percentile_bootstrap(
     statistics: Mapping[str, MetricFn], weights: Iterator[np.ndarray], level: float
-) -> tuple[dict[str, dict[str, list[float]]], dict[str, int]]:
+) -> tuple[dict[str, dict[str, list[float]]], dict[str, int], dict[str, list[dict[str, float] | None]]]:
     """Evaluates several statistics on the same bootstrap resamples and returns percentile intervals.
 
     Args:
@@ -205,26 +280,30 @@ def percentile_bootstrap(
         level: the confidence level, in (0, 1).
 
     Returns:
-        A pair ``(ci, n_failed)``: for each statistic, ``ci[name]`` maps each metric to its
-        ``[lower, upper]`` percentile interval (empty if every resample failed), and ``n_failed[name]`` is the
-        number of skipped resamples.
+        A triple ``(ci, n_failed, draws)``: for each statistic, ``ci[name]`` maps each metric to its
+        ``[lower, upper]`` percentile interval (empty if every resample failed), ``n_failed[name]`` is the
+        number of skipped resamples, and ``draws[name][b]`` is the statistic's value on resample ``b``
+        (``None`` if skipped), so draws stay aligned on ``b``.
 
     Examples:
         >>> stats = {"mean": lambda w: {"m": float(np.average([1.0, 2.0, 3.0], weights=w))},
         ...          "never": lambda w: None}
         >>> ws = [np.array([1, 1, 1]), np.array([3, 0, 0]), np.array([0, 0, 3])]
-        >>> percentile_bootstrap(stats, iter(ws), 0.5)
+        >>> ci, n_failed, draws = percentile_bootstrap(stats, iter(ws), 0.5)
+        >>> ci, n_failed
         ({'mean': {'m': [1.5, 2.5]}, 'never': {}}, {'mean': 0, 'never': 3})
+        >>> draws["mean"], draws["never"]
+        ([{'m': 2.0}, {'m': 1.0}, {'m': 3.0}], [None, None, None])
     """
-    values = {name: [] for name in statistics}
+    draws = {name: [] for name in statistics}
     n_failed = {name: 0 for name in statistics}
     for w in weights:
         for name, fn in statistics.items():
             result = fn(w)
+            draws[name].append(result)
             if result is None:
                 n_failed[name] += 1
-            else:
-                values[name].append(result)
+    values = {name: [r for r in rs if r is not None] for name, rs in draws.items()}
 
     alpha = 100 * (1 - level) / 2
     ci = {}
@@ -235,4 +314,4 @@ def percentile_bootstrap(
         for metric in results[0]:
             lo, hi = np.percentile([r[metric] for r in results], [alpha, 100 - alpha])
             ci[name][metric] = [float(lo), float(hi)]
-    return ci, n_failed
+    return ci, n_failed, draws
