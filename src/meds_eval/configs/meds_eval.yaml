@@ -8,6 +8,34 @@ output_file: ???
 samples_per_subject: 4
 resampling_seed: 0
 
+# Bootstrapped percentile confidence intervals (subject-level cluster bootstrap and row-level bootstrap).
+# n_resamples: 0 disables bootstrapping (no "bootstrap" key in the output).
+bootstrap:
+  n_resamples: 0
+  # Draws are hash-based Poisson resamples: the same key gives every model the same draws on the same
+  # subjects, so their per-draw metrics can be paired. Only a short digest of the key (key_id) is written out.
+  # A secret key must be passed through an environment variable (key_env), since this configuration is logged.
+  key: meds-dev-public-v1
+  key_env: null
+  level: 0.95
+  # Per-draw values to publish, for paired comparisons and rank plots: draws 0..n-1. Only rank metrics
+  # (roc_auc_score, average_precision_score), and only with at least min_subjects_per_draw * n subjects and
+  # subgroups.min_outcome_cell_size positive and negative subjects.
+  draws:
+    n: 0
+    levels: [subject]
+    metrics: [roc_auc_score, average_precision_score]
+    min_subjects_per_draw: 10
+
+# Optional parquet with a `subject_id` column and categorical attribute columns (one row per subject).
+# When set, metrics are also reported per attribute value under "subgroups".
+groups_path: null
+subgroups:
+  # Privacy floors, counted in subjects: a subgroup is reported only if it has at least `min_cell_size`
+  # subjects and at least `min_outcome_cell_size` positive AND negative subjects.
+  min_cell_size: 20
+  min_outcome_cell_size: 10
+
 hydra:
   output_subdir: null
   run:
